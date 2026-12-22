@@ -15,6 +15,7 @@ import (
 	"github.com/kubescape/prometheus-exporter/metrics"
 	"github.com/kubescape/storage/pkg/apis/softwarecomposition/v1beta1"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 )
 
@@ -53,14 +54,18 @@ func main() {
 
 }
 
-func watchWorkloadVulnScanSummaries(storageClient *api.StorageClientImpl) {
-	// insert the existing items
-	handleWorkloadVulnScanSummaries(storageClient)
-	// watch for new items
+func watchWorkloadVulnScanSummaries(storageClient api.WorkloadStorageClient) {
+	known := make(map[string]*v1beta1.VulnerabilityManifestSummary)
 	if err := backoff.RetryNotify(func() error {
 		watcher, err := storageClient.WatchVulnerabilityManifestSummaries()
 		if err != nil {
 			return fmt.Errorf("creating watcher: %s", err)
+		}
+		defer watcher.Stop()
+		// A new watch does not replay what changed while the last one was closed,
+		// so read the full list each time. The watch is open first to leave no gap.
+		if err := handleWorkloadVulnScanSummaries(storageClient, known); err != nil {
+			return err
 		}
 		for {
 			event, chanActive := <-watcher.ResultChan()
@@ -77,12 +82,14 @@ func watchWorkloadVulnScanSummaries(storageClient *api.StorageClientImpl) {
 			}
 			logger.L().Debug("received event", helpers.Interface("event", event), helpers.String("name", item.Name))
 			if event.Type == watch.Added || event.Type == watch.Modified {
+				known[objectKey(item)] = item
 				metrics.ProcessVulnWorkloadMetrics(&v1beta1.VulnerabilityManifestSummaryList{
 					Items: []v1beta1.VulnerabilityManifestSummary{*item},
 				})
 			}
 
 			if event.Type == watch.Deleted {
+				delete(known, objectKey(item))
 				metrics.DeleteVulnWorkloadMetric(item)
 			}
 		}
@@ -97,14 +104,18 @@ func watchWorkloadVulnScanSummaries(storageClient *api.StorageClientImpl) {
 	}
 }
 
-func watchWorkloadConfigScanSummaries(storageClient *api.StorageClientImpl) {
-	// insert the existing items
-	handleWorkloadConfigScanSummaries(storageClient)
-	// watch for new items
+func watchWorkloadConfigScanSummaries(storageClient api.WorkloadStorageClient) {
+	known := make(map[string]*v1beta1.WorkloadConfigurationScanSummary)
 	if err := backoff.RetryNotify(func() error {
 		watcher, err := storageClient.WatchWorkloadConfigurationScanSummaries()
 		if err != nil {
 			return fmt.Errorf("creating watcher: %s", err)
+		}
+		defer watcher.Stop()
+		// A new watch does not replay what changed while the last one was closed,
+		// so read the full list each time. The watch is open first to leave no gap.
+		if err := handleWorkloadConfigScanSummaries(storageClient, known); err != nil {
+			return err
 		}
 		for {
 			event, chanActive := <-watcher.ResultChan()
@@ -121,12 +132,14 @@ func watchWorkloadConfigScanSummaries(storageClient *api.StorageClientImpl) {
 			}
 			logger.L().Debug("received event", helpers.Interface("event", event), helpers.String("name", item.Name))
 			if event.Type == watch.Added || event.Type == watch.Modified {
+				known[objectKey(item)] = item
 				metrics.ProcessConfigscanWorkloadMetrics(&v1beta1.WorkloadConfigurationScanSummaryList{
 					Items: []v1beta1.WorkloadConfigurationScanSummary{*item},
 				})
 			}
 
 			if event.Type == watch.Deleted {
+				delete(known, objectKey(item))
 				metrics.DeleteConfigscanWorkloadMetric(item)
 			}
 		}
@@ -141,13 +154,14 @@ func watchWorkloadConfigScanSummaries(storageClient *api.StorageClientImpl) {
 	}
 }
 
-func handleWorkloadConfigScanSummaries(storageClient *api.StorageClientImpl) {
-	workloadConfigurationScanSummaries, err := storageClient.GetWorkloadConfigurationScanSummaries(context.Background())
+func handleWorkloadConfigScanSummaries(storageClient api.WorkloadStorageClient, known map[string]*v1beta1.WorkloadConfigurationScanSummary) error {
+	summaries, err := storageClient.GetWorkloadConfigurationScanSummaries(context.Background())
 	if err != nil {
-		logger.L().Warning("failed getting workload configuration scan summaries", helpers.Error(err))
-		return
+		return fmt.Errorf("listing workload configuration scan summaries: %w", err)
 	}
-	metrics.ProcessConfigscanWorkloadMetrics(workloadConfigurationScanSummaries)
+	replaceKnown(known, summaries.Items, metrics.DeleteConfigscanWorkloadMetric)
+	metrics.ProcessConfigscanWorkloadMetrics(summaries)
+	return nil
 }
 
 func handleConfigScanSummaries(storageClient api.StorageClient) {
@@ -161,13 +175,14 @@ func handleConfigScanSummaries(storageClient api.StorageClient) {
 	metrics.ProcessConfigscanNamespaceMetrics(configScanSummaries)
 }
 
-func handleWorkloadVulnScanSummaries(storageClient *api.StorageClientImpl) {
-	vulnerabilityManifestSummaries, err := storageClient.GetVulnerabilityManifestSummaries(context.Background())
+func handleWorkloadVulnScanSummaries(storageClient api.WorkloadStorageClient, known map[string]*v1beta1.VulnerabilityManifestSummary) error {
+	summaries, err := storageClient.GetVulnerabilityManifestSummaries(context.Background())
 	if err != nil {
-		logger.L().Warning("failed getting vulnerability manifest summaries", helpers.Error(err))
-		return
+		return fmt.Errorf("listing vulnerability manifest summaries: %w", err)
 	}
-	metrics.ProcessVulnWorkloadMetrics(vulnerabilityManifestSummaries)
+	replaceKnown(known, summaries.Items, metrics.DeleteVulnWorkloadMetric)
+	metrics.ProcessVulnWorkloadMetrics(summaries)
+	return nil
 }
 
 func handleVulnScanSummaries(storageClient api.StorageClient) {
@@ -179,6 +194,32 @@ func handleVulnScanSummaries(storageClient api.StorageClient) {
 
 	metrics.ProcessVulnNamespaceMetrics(vulnScanSummaries)
 	metrics.ProcessVulnClusterMetrics(vulnScanSummaries)
+}
+
+func objectKey(obj metav1.Object) string {
+	return obj.GetNamespace() + "/" + obj.GetName()
+}
+
+// replaceKnown makes known match the complete list items, and deletes the metrics
+// of the objects that are no longer in it.
+func replaceKnown[T any, PT interface {
+	*T
+	metav1.Object
+}](known map[string]PT, items []T, deleteMetric func(PT)) {
+	listed := make(map[string]PT, len(items))
+	for i := range items {
+		item := PT(&items[i])
+		listed[objectKey(item)] = item
+	}
+	for key, item := range known {
+		if _, present := listed[key]; !present {
+			deleteMetric(item)
+			delete(known, key)
+		}
+	}
+	for key, item := range listed {
+		known[key] = item
+	}
 }
 
 func InfiniteBackOff() backoff.BackOff {
