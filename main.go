@@ -55,16 +55,20 @@ func main() {
 }
 
 func watchWorkloadVulnScanSummaries(storageClient api.WorkloadStorageClient) {
-	known := make(map[string]*v1beta1.VulnerabilityManifestSummary)
+	known := newWorkloadObjects(metrics.VulnWorkloadLabels, metrics.DeleteVulnWorkloadMetric, func(items []v1beta1.VulnerabilityManifestSummary) {
+		metrics.ProcessVulnWorkloadMetrics(&v1beta1.VulnerabilityManifestSummaryList{Items: items})
+	})
 	if err := backoff.RetryNotify(func() error {
-		watcher, err := storageClient.WatchVulnerabilityManifestSummaries()
-		if err != nil {
-			return fmt.Errorf("creating watcher: %s", err)
+		watcher, watchErr := storageClient.WatchVulnerabilityManifestSummaries()
+		if watchErr != nil {
+			watchErr = fmt.Errorf("creating watcher: %w", watchErr)
+		} else {
+			defer watcher.Stop()
 		}
-		defer watcher.Stop()
 		// A new watch does not replay what changed while the last one was closed,
 		// so read the full list each time. The watch is open first to leave no gap.
-		if err := handleWorkloadVulnScanSummaries(storageClient, known); err != nil {
+		// Without a watch the list still gives the metrics, until the next try.
+		if err := errors.Join(watchErr, handleWorkloadVulnScanSummaries(storageClient, known)); err != nil {
 			return err
 		}
 		for {
@@ -82,15 +86,11 @@ func watchWorkloadVulnScanSummaries(storageClient api.WorkloadStorageClient) {
 			}
 			logger.L().Debug("received event", helpers.Interface("event", event), helpers.String("name", item.Name))
 			if event.Type == watch.Added || event.Type == watch.Modified {
-				known[objectKey(item)] = item
-				metrics.ProcessVulnWorkloadMetrics(&v1beta1.VulnerabilityManifestSummaryList{
-					Items: []v1beta1.VulnerabilityManifestSummary{*item},
-				})
+				known.set(item)
 			}
 
 			if event.Type == watch.Deleted {
-				delete(known, objectKey(item))
-				metrics.DeleteVulnWorkloadMetric(item)
+				known.delete(item)
 			}
 		}
 	}, InfiniteBackOff(), func(err error, duration time.Duration) {
@@ -105,16 +105,20 @@ func watchWorkloadVulnScanSummaries(storageClient api.WorkloadStorageClient) {
 }
 
 func watchWorkloadConfigScanSummaries(storageClient api.WorkloadStorageClient) {
-	known := make(map[string]*v1beta1.WorkloadConfigurationScanSummary)
+	known := newWorkloadObjects(metrics.ConfigscanWorkloadLabels, metrics.DeleteConfigscanWorkloadMetric, func(items []v1beta1.WorkloadConfigurationScanSummary) {
+		metrics.ProcessConfigscanWorkloadMetrics(&v1beta1.WorkloadConfigurationScanSummaryList{Items: items})
+	})
 	if err := backoff.RetryNotify(func() error {
-		watcher, err := storageClient.WatchWorkloadConfigurationScanSummaries()
-		if err != nil {
-			return fmt.Errorf("creating watcher: %s", err)
+		watcher, watchErr := storageClient.WatchWorkloadConfigurationScanSummaries()
+		if watchErr != nil {
+			watchErr = fmt.Errorf("creating watcher: %w", watchErr)
+		} else {
+			defer watcher.Stop()
 		}
-		defer watcher.Stop()
 		// A new watch does not replay what changed while the last one was closed,
 		// so read the full list each time. The watch is open first to leave no gap.
-		if err := handleWorkloadConfigScanSummaries(storageClient, known); err != nil {
+		// Without a watch the list still gives the metrics, until the next try.
+		if err := errors.Join(watchErr, handleWorkloadConfigScanSummaries(storageClient, known)); err != nil {
 			return err
 		}
 		for {
@@ -132,15 +136,11 @@ func watchWorkloadConfigScanSummaries(storageClient api.WorkloadStorageClient) {
 			}
 			logger.L().Debug("received event", helpers.Interface("event", event), helpers.String("name", item.Name))
 			if event.Type == watch.Added || event.Type == watch.Modified {
-				known[objectKey(item)] = item
-				metrics.ProcessConfigscanWorkloadMetrics(&v1beta1.WorkloadConfigurationScanSummaryList{
-					Items: []v1beta1.WorkloadConfigurationScanSummary{*item},
-				})
+				known.set(item)
 			}
 
 			if event.Type == watch.Deleted {
-				delete(known, objectKey(item))
-				metrics.DeleteConfigscanWorkloadMetric(item)
+				known.delete(item)
 			}
 		}
 	}, InfiniteBackOff(), func(err error, duration time.Duration) {
@@ -154,13 +154,12 @@ func watchWorkloadConfigScanSummaries(storageClient api.WorkloadStorageClient) {
 	}
 }
 
-func handleWorkloadConfigScanSummaries(storageClient api.WorkloadStorageClient, known map[string]*v1beta1.WorkloadConfigurationScanSummary) error {
+func handleWorkloadConfigScanSummaries(storageClient api.WorkloadStorageClient, known *workloadObjects[v1beta1.WorkloadConfigurationScanSummary, *v1beta1.WorkloadConfigurationScanSummary, [3]string]) error {
 	summaries, err := storageClient.GetWorkloadConfigurationScanSummaries(context.Background())
 	if err != nil {
 		return fmt.Errorf("listing workload configuration scan summaries: %w", err)
 	}
-	replaceKnown(known, summaries.Items, metrics.DeleteConfigscanWorkloadMetric)
-	metrics.ProcessConfigscanWorkloadMetrics(summaries)
+	known.replace(summaries.Items)
 	return nil
 }
 
@@ -175,13 +174,12 @@ func handleConfigScanSummaries(storageClient api.StorageClient) {
 	metrics.ProcessConfigscanNamespaceMetrics(configScanSummaries)
 }
 
-func handleWorkloadVulnScanSummaries(storageClient api.WorkloadStorageClient, known map[string]*v1beta1.VulnerabilityManifestSummary) error {
+func handleWorkloadVulnScanSummaries(storageClient api.WorkloadStorageClient, known *workloadObjects[v1beta1.VulnerabilityManifestSummary, *v1beta1.VulnerabilityManifestSummary, [4]string]) error {
 	summaries, err := storageClient.GetVulnerabilityManifestSummaries(context.Background())
 	if err != nil {
 		return fmt.Errorf("listing vulnerability manifest summaries: %w", err)
 	}
-	replaceKnown(known, summaries.Items, metrics.DeleteVulnWorkloadMetric)
-	metrics.ProcessVulnWorkloadMetrics(summaries)
+	known.replace(summaries.Items)
 	return nil
 }
 
@@ -200,26 +198,70 @@ func objectKey(obj metav1.Object) string {
 	return obj.GetNamespace() + "/" + obj.GetName()
 }
 
-// replaceKnown makes known match the complete list items, and deletes the metrics
-// of the objects that are no longer in it.
-func replaceKnown[T any, PT interface {
+type objectPointer[T any] interface {
 	*T
 	metav1.Object
-}](known map[string]PT, items []T, deleteMetric func(PT)) {
-	listed := make(map[string]PT, len(items))
+}
+
+// workloadObjects holds the objects behind the workload metrics. The labels of a
+// metric come from the labels of the object, not from its name: an object can get
+// other ones, and two objects can share them.
+type workloadObjects[T any, PT objectPointer[T], L comparable] struct {
+	items         map[string]PT
+	labels        func(PT) L
+	deleteMetrics func(PT)
+	setMetrics    func([]T)
+}
+
+func newWorkloadObjects[T any, PT objectPointer[T], L comparable](labels func(PT) L, deleteMetrics func(PT), setMetrics func([]T)) *workloadObjects[T, PT, L] {
+	return &workloadObjects[T, PT, L]{items: make(map[string]PT), labels: labels, deleteMetrics: deleteMetrics, setMetrics: setMetrics}
+}
+
+// replace takes the complete list, and deletes the metrics that no object in it has.
+func (o *workloadObjects[T, PT, L]) replace(items []T) {
+	previous := o.items
+	o.items = make(map[string]PT, len(items))
+	listed := make(map[L]struct{}, len(items))
 	for i := range items {
 		item := PT(&items[i])
-		listed[objectKey(item)] = item
+		o.items[objectKey(item)] = item
+		listed[o.labels(item)] = struct{}{}
 	}
-	for key, item := range known {
-		if _, present := listed[key]; !present {
-			deleteMetric(item)
-			delete(known, key)
+	for _, item := range previous {
+		if _, present := listed[o.labels(item)]; !present {
+			o.deleteMetrics(item)
 		}
 	}
-	for key, item := range listed {
-		known[key] = item
+	o.setMetrics(items)
+}
+
+func (o *workloadObjects[T, PT, L]) set(item PT) {
+	previous := o.items[objectKey(item)]
+	o.items[objectKey(item)] = item
+	if previous != nil && o.labels(previous) != o.labels(item) {
+		o.release(previous)
 	}
+	o.setMetrics([]T{*item})
+}
+
+func (o *workloadObjects[T, PT, L]) delete(item PT) {
+	previous := o.items[objectKey(item)]
+	delete(o.items, objectKey(item))
+	if previous != nil && o.labels(previous) != o.labels(item) {
+		o.release(previous)
+	}
+	o.release(item)
+}
+
+// release deletes the metrics of item, or gives them back to another object with the same labels.
+func (o *workloadObjects[T, PT, L]) release(item PT) {
+	for _, other := range o.items {
+		if o.labels(other) == o.labels(item) {
+			o.setMetrics([]T{*other})
+			return
+		}
+	}
+	o.deleteMetrics(item)
 }
 
 func InfiniteBackOff() backoff.BackOff {
