@@ -327,11 +327,20 @@ func init() {
 	prometheus.MustRegister(clusterVulnUnknownRelevant)
 }
 
+// ConfigscanWorkloadLabels returns the label values of the metrics of item: namespace, workload and kind.
+// Two summaries can have the same ones.
+func ConfigscanWorkloadLabels(item *v1beta1.WorkloadConfigurationScanSummary) [3]string {
+	return [3]string{
+		item.ObjectMeta.Labels["kubescape.io/workload-namespace"],
+		item.ObjectMeta.Labels["kubescape.io/workload-name"],
+		strings.ToLower(item.ObjectMeta.Labels["kubescape.io/workload-kind"]),
+	}
+}
+
 func ProcessConfigscanWorkloadMetrics(summary *v1beta1.WorkloadConfigurationScanSummaryList) {
 	for _, item := range summary.Items {
-		namespace := item.ObjectMeta.Labels["kubescape.io/workload-namespace"]
-		workload := item.ObjectMeta.Labels["kubescape.io/workload-name"]
-		kind := strings.ToLower(item.ObjectMeta.Labels["kubescape.io/workload-kind"])
+		l := ConfigscanWorkloadLabels(&item)
+		namespace, workload, kind := l[0], l[1], l[2]
 
 		workloadCritical.WithLabelValues(namespace, workload, kind).Set(float64(item.Spec.Severities.Critical))
 		workloadHigh.WithLabelValues(namespace, workload, kind).Set(float64(item.Spec.Severities.High))
@@ -342,9 +351,8 @@ func ProcessConfigscanWorkloadMetrics(summary *v1beta1.WorkloadConfigurationScan
 }
 
 func DeleteConfigscanWorkloadMetric(item *v1beta1.WorkloadConfigurationScanSummary) {
-	namespace := item.ObjectMeta.Labels["kubescape.io/workload-namespace"]
-	workload := item.ObjectMeta.Labels["kubescape.io/workload-name"]
-	kind := strings.ToLower(item.ObjectMeta.Labels["kubescape.io/workload-kind"])
+	l := ConfigscanWorkloadLabels(item)
+	namespace, workload, kind := l[0], l[1], l[2]
 
 	workloadCritical.DeleteLabelValues(namespace, workload, kind)
 	workloadHigh.DeleteLabelValues(namespace, workload, kind)
@@ -403,12 +411,21 @@ func ProcessConfigscanClusterMetrics(summary *v1beta1.ConfigurationScanSummaryLi
 	return
 }
 
+// VulnWorkloadLabels returns the label values of the metrics of item: namespace, workload, kind and container.
+// Two summaries can have the same ones.
+func VulnWorkloadLabels(item *v1beta1.VulnerabilityManifestSummary) [4]string {
+	return [4]string{
+		item.ObjectMeta.Labels["kubescape.io/workload-namespace"],
+		item.ObjectMeta.Labels["kubescape.io/workload-name"],
+		strings.ToLower(item.ObjectMeta.Labels["kubescape.io/workload-kind"]),
+		strings.ToLower(item.ObjectMeta.Labels["kubescape.io/workload-container-name"]),
+	}
+}
+
 func ProcessVulnWorkloadMetrics(summary *v1beta1.VulnerabilityManifestSummaryList) {
 	for _, item := range summary.Items {
-		namespace := item.ObjectMeta.Labels["kubescape.io/workload-namespace"]
-		workload := item.ObjectMeta.Labels["kubescape.io/workload-name"]
-		kind := strings.ToLower(item.ObjectMeta.Labels["kubescape.io/workload-kind"])
-		containerName := strings.ToLower(item.ObjectMeta.Labels["kubescape.io/workload-container-name"])
+		l := VulnWorkloadLabels(&item)
+		namespace, workload, kind, containerName := l[0], l[1], l[2], l[3]
 
 		workloadVulnCritical.WithLabelValues(namespace, workload, kind, containerName).Set(float64(item.Spec.Severities.Critical.All))
 		workloadVulnHigh.WithLabelValues(namespace, workload, kind, containerName).Set(float64(item.Spec.Severities.High.All))
@@ -426,10 +443,8 @@ func ProcessVulnWorkloadMetrics(summary *v1beta1.VulnerabilityManifestSummaryLis
 }
 
 func DeleteVulnWorkloadMetric(item *v1beta1.VulnerabilityManifestSummary) {
-	namespace := item.ObjectMeta.Labels["kubescape.io/workload-namespace"]
-	workload := item.ObjectMeta.Labels["kubescape.io/workload-name"]
-	kind := strings.ToLower(item.ObjectMeta.Labels["kubescape.io/workload-kind"])
-	containerName := strings.ToLower(item.ObjectMeta.Labels["kubescape.io/workload-container-name"])
+	l := VulnWorkloadLabels(item)
+	namespace, workload, kind, containerName := l[0], l[1], l[2], l[3]
 
 	workloadVulnCritical.DeleteLabelValues(namespace, workload, kind, containerName)
 	workloadVulnHigh.DeleteLabelValues(namespace, workload, kind, containerName)

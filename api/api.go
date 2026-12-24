@@ -19,6 +19,7 @@ type StorageClientImpl struct {
 }
 
 var _ StorageClient = &StorageClientImpl{}
+var _ WorkloadStorageClient = &StorageClientImpl{}
 
 func NewStorageClient() *StorageClientImpl {
 	clusterConfig := k8sinterface.GetK8sConfig()
